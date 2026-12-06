@@ -1,0 +1,24 @@
+# Alibaba Cloud Bailian (Model Studio) served by this package's native
+# chat-completions conversion engine.
+#
+# The row below owns the `bailian` route: `index.js` registers a direct
+# chat-completions adapter that translates the harness request vocabulary onto
+# DashScope's wire format (enable_thinking/thinking_budget rather than
+# reasoning_effort, stream_options usage, a merged system turn, reasoning_content
+# replay control, and so on).
+#
+# Everything account-specific is configured in Settings > Models afterwards:
+# the card stores BAILIAN_API_KEY and writes the endpoint back into this row's
+# settings section. Nothing here contains an account, workspace, or secret
+# value; the public Beijing endpoint needs no workspace id. The model list is
+# empty on install: open Settings > Models and fetch it from the endpoint.
+- insert:
+    - id: bailian
+      name: '@cdmking/dsh-bailian-api'
+      config:
+        provider: bailian
+        displayName: Aliyun Bailian
+        apiKeyEnv: BAILIAN_API_KEY
+        baseURL: https://dashscope.aliyuncs.com/compatible-mode/v1
+        thinking:
+          mode: auto

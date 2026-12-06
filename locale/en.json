@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Aliyun Bailian native engine",
+    "description": "Connects Alibaba Cloud Bailian (Model Studio) through the chat-completions conversion engine shipped in this plugin. Open Settings > Models, edit the Aliyun Bailian card, choose a public regional endpoint or your business workspace, pick a thinking mode, click Refresh model list to fetch the endpoint's chat models, select the ones to offer, and save the API key. The endpoint, thinking mode, and selected models are written to your profile patch; the key is stored as BAILIAN_API_KEY."
+  }
+}
