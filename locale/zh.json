@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "阿里云百炼原生引擎",
+    "description": "用本插件自带的 chat-completions 转换引擎接入阿里云百炼（模型服务）。打开“设置 > 模型”，编辑 Aliyun Bailian 卡片：选择公共地域域名或填写业务空间，切换思考模式，点击“刷新模型列表”从接口实时获取聊天模型并选择要提供的模型，然后保存 API Key。保存后接口地址、思考模式与所选模型写入 profile patch，Key 保存为 BAILIAN_API_KEY。"
+  }
+}
