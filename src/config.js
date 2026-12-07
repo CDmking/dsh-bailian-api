@@ -48,6 +48,12 @@ const ModelEntry = Schema.object({
    * default instead of asking for thinking off.
    */
   thinkingOffUnsupported: Schema.boolean().default(false),
+  /**
+   * The row was typed by hand rather than added from the catalog. A hand-typed
+   * id is not expected to appear in a later catalog refresh, so UX-15's
+   * "no longer listed" warning skips it.
+   */
+  custom: Schema.boolean().default(false),
 })
 
 /**
@@ -57,8 +63,7 @@ const ModelEntry = Schema.object({
  * namespace only when at least one live field exists, and Settings > Models
  * lists a provider only while its namespace is published. A schema with no
  * live field therefore hides the whole route from Settings. Only the fields a
- * live edit may touch are marked; `provider` and the remaining thinking fields
- * stay restart-only patch values.
+ * live edit may touch are marked; `provider` stays a restart-only patch value.
  */
 export const Config = Schema.object({
   provider: Schema.string().default('bailian'),
@@ -74,12 +79,17 @@ export const Config = Schema.object({
   thinking: Schema.object({
     /** `auto` follows each model's `thinking` flag; `on` forces it; `off` never sends it. */
     mode: Schema.string().default('auto').volatile(),
+    /**
+     * The three advanced fields are volatile because Settings accepts writes
+     * only to live paths; the card edits them, and they apply from the next
+     * request without a restart.
+     */
     /** Budget used when no reasoning effort was selected. */
-    budget: Schema.number().default(8192),
+    budget: Schema.number().default(8192).volatile(),
     /** Replay stored reasoning to the provider as `reasoning_content`. */
-    replay: Schema.boolean().default(false),
+    replay: Schema.boolean().default(false).volatile(),
     /** Ask the provider to preserve thinking across turns. */
-    preserve: Schema.boolean().default(false),
+    preserve: Schema.boolean().default(false).volatile(),
   }).default({}),
 })
 
@@ -100,6 +110,7 @@ function modelEntry(entry) {
     defaultEffort: typeof entry.defaultEffort === 'string' && entry.defaultEffort.length > 0 ? entry.defaultEffort : undefined,
     maxReasoningTokens: Number.isFinite(reasoningCap) && reasoningCap > 0 ? Math.floor(reasoningCap) : undefined,
     thinkingOffUnsupported: entry.thinkingOffUnsupported === true,
+    custom: entry.custom === true,
   }
 }
 
@@ -126,6 +137,9 @@ export function normalizeConfig(config) {
   const thinking = current(parsed.thinking, {})
   const selectedMode = current(thinking.mode, 'auto')
   const mode = selectedMode === 'on' || selectedMode === 'off' ? selectedMode : 'auto'
+  // Each child is read through `current`: a nested volatile field is a
+  // reference on the parsed object, so reading it directly would pin it.
+  const selectedBudget = current(thinking.budget, 8192)
   return {
     provider: current(parsed.provider, 'bailian'),
     displayName: current(parsed.displayName, 'Aliyun Bailian'),
@@ -134,9 +148,9 @@ export function normalizeConfig(config) {
     models,
     thinking: {
       mode,
-      budget: Number.isFinite(thinking.budget) && thinking.budget > 0 ? thinking.budget : 8192,
-      replay: thinking.replay === true,
-      preserve: thinking.preserve === true,
+      budget: Number.isFinite(selectedBudget) && selectedBudget > 0 ? selectedBudget : 8192,
+      replay: current(thinking.replay, false) === true,
+      preserve: current(thinking.preserve, false) === true,
     },
   }
 }

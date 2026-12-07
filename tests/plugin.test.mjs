@@ -124,7 +124,9 @@ test('publishes a live settings namespace for the models card', () => {
   assert.notEqual(Config.dict.provider.meta.volatile, true)
   assert.equal(Config.dict.thinking.dict.mode.meta.volatile, true, 'the card writes thinking.mode live')
   assert.equal(Config.dict.models.meta.volatile, true, 'the card writes the model catalog live')
-  assert.notEqual(Config.dict.thinking.dict.budget.meta.volatile, true)
+  assert.equal(Config.dict.thinking.dict.budget.meta.volatile, true, 'the card edits the default budget live')
+  assert.equal(Config.dict.thinking.dict.replay.meta.volatile, true)
+  assert.equal(Config.dict.thinking.dict.preserve.meta.volatile, true)
 })
 
 test('reads live field references after a settings write', async () => {
@@ -164,6 +166,7 @@ test('accepts the model rows the card writes back', () => {
     thinking: false,
     reasoningEfforts: [],
     thinkingOffUnsupported: false,
+    custom: false,
   }])
 })
 
