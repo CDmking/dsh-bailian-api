@@ -2400,7 +2400,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'remote.credentials', 'remote.llm', 'remote.settings'],
+      inject: ['slots', 'locale', 'remote', 'remote.credentials', 'remote.llm', 'remote.settings'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, 'en', DICTS.en), 'dsh-bailian-api: English copy')
         ctx.effect(() => ctx.locale.register(NS, 'zh', DICTS.zh), 'dsh-bailian-api: Chinese copy')

@@ -51,24 +51,41 @@ test('renders, validates, saves, and adds a catalog model', async () => {
   })
 
   let Card
+  let meta
+  const remoteServices = {
+    settings: {},
+    credentials: {},
+    llm: {},
+    $on() { return () => {} },
+  }
   const ctx = {
     locale: { register() {} },
     effect: run => run(),
     slots: {
       inject(_name, register) { register() },
-      register(_meta, component) {
+      register(registrationMeta, component) {
+        meta = registrationMeta
         Card = component
         return { dispose() {} }
       },
     },
-    remote: {
-      settings: {},
-      credentials: {},
-      llm: {},
-      $on() { return () => {} },
-    },
   }
+  // Cordis resolves `ctx.remote` only for a client plugin that declares the
+  // service in its inject list. Reproduce that gate: without `remote` the
+  // slot's inject face throws, the keyed entry abdicates, and the card seat
+  // renders nothing in Settings > Models.
+  Object.defineProperty(ctx, 'remote', {
+    get() {
+      if (!mod.inject.includes('remote')) throw new Error('cannot get property "remote" without inject')
+      return remoteServices
+    },
+  })
   mod.apply(ctx)
+  // The card's registration face reads `ctx.remote`; a client plugin must
+  // declare the parent service in its own inject list, not only the
+  // namespaces, or Cordis refuses the access and the slot renders nothing.
+  assert.ok(mod.inject.includes('remote'), 'the client injects the remote service it reads')
+  assert.equal(typeof meta.inject, 'function', 'the registration declares an inject face')
   assert.equal(typeof Card, 'function', 'the card registers into the provider-card slot')
 
   let mutateCalls = 0
@@ -117,13 +134,13 @@ test('renders, validates, saves, and adds a catalog model', async () => {
       }
     },
   }
+  remoteServices.settings = settings
+  remoteServices.credentials = credentials
+  remoteServices.llm = llm
   const props = {
-    settings,
-    credentials,
-    llm,
+    ...meta.inject(),
     t: key => String(key),
     provider: { provider: 'bailian' },
-    subscribe: () => () => {},
   }
 
   let renderer
