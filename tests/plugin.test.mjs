@@ -140,9 +140,13 @@ test('reads live field references after a settings write', async () => {
   // re-reads the same references on every request.
   updateVolatile(config.baseURL, Config({ baseURL: 'https://second.example/v1' }).baseURL)
   updateVolatile(config.thinking.mode, Config({ thinking: { mode: 'on' } }).thinking.mode)
+  updateVolatile(config.thinking.budget, Config({ thinking: { budget: 4096 } }).thinking.budget)
+  updateVolatile(config.thinking.replay, Config({ thinking: { replay: true } }).thinking.replay)
   updateVolatile(config.models, Config({ models: [{ id: 'qwen3.5-plus', name: 'Qwen3.5-Plus' }] }).models)
   assert.equal(normalizeConfig(config).baseURL, 'https://second.example/v1')
   assert.equal(normalizeConfig(config).thinking.mode, 'on')
+  assert.equal(normalizeConfig(config).thinking.budget, 4096, 'nested volatile fields read through their reference')
+  assert.equal(normalizeConfig(config).thinking.replay, true)
   assert.deepEqual(normalizeConfig(config).models.map(model => model.id), ['qwen3.5-plus'])
 })
 
