@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 
-import { BailianAdapter } from '../src/adapter.js'
+import { BailianAdapter, attributionHeaders } from '../src/adapter.js'
 import { Config, normalizeConfig } from '../src/config.js'
 
 /** Start a local server for one request and remember the JSON body it received. */
@@ -50,7 +50,9 @@ function adapterFor(baseURL, overrides = {}, options = {}) {
   }))
   return new BailianAdapter({
     config: () => profile,
-    service: name => name === 'credentials' ? { resolve: async () => ({ value: 'test-key' }) } : undefined,
+    service: name => name === 'credentials'
+      ? { resolve: async () => ({ value: 'test-key' }) }
+      : options.services?.[name],
     ...options.logger === undefined ? {} : { logger: options.logger },
   })
 }
@@ -416,6 +418,115 @@ test('resolves an undeclared model to text-only defaults but refuses to dispatch
     assert.equal(info.defaultMaxTokens, 8192)
     await assert.rejects(adapter.prepareCall('bailian', 'qwen-removed'), { code: 'UNKNOWN_MODEL' })
     assert.equal(fake.seen.calls, 0, 'no request is spent on an undeclared model')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('attributes requests with the harness version and the launcher suffix', () => {
+  const saved = process.env.DSH_USER_AGENT_SUFFIX
+  try {
+    delete process.env.DSH_USER_AGENT_SUFFIX
+    assert.match(
+      attributionHeaders()['user-agent'],
+      /^deepseek-harness\/\S+ \(\+https:\/\/github\.com\/deepseek-ai\/deepseek-harness\)$/,
+    )
+    process.env.DSH_USER_AGENT_SUFFIX = 'dsh-profile/web'
+    assert.match(attributionHeaders()['user-agent'], / dsh-profile\/web$/)
+    process.env.DSH_USER_AGENT_SUFFIX = 'not a product token'
+    assert.doesNotMatch(attributionHeaders()['user-agent'], /not a product token/)
+  } finally {
+    if (saved === undefined) delete process.env.DSH_USER_AGENT_SUFFIX
+    else process.env.DSH_USER_AGENT_SUFFIX = saved
+  }
+})
+
+test('sends a declared image inline and refuses content the model cannot take', async () => {
+  const fake = await fakeBailian(response => sse(response, [
+    { choices: [{ delta: { content: 'ok' } }] },
+    { choices: [{ delta: {}, finish_reason: 'stop' }] },
+  ]))
+  try {
+    const image = Buffer.alloc(1024, 1)
+    const adapter = adapterFor(fake.baseURL, {}, {
+      services: { attachments: { readImage: async () => ({ data: image }) } },
+    })
+    await collect(adapter.stream({
+      provider: 'bailian',
+      model: 'qwen-test',
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'text', text: 'look' },
+          { type: 'image', attachment: { mediaType: 'image/png' } },
+        ],
+      }],
+    }))
+    const parts = fake.seen.body.messages.at(-1).content
+    assert.equal(parts[1].type, 'image_url')
+    assert.match(parts[1].image_url.url, /^data:image\/png;base64,/)
+
+    const textOnly = adapterFor(fake.baseURL, {
+      models: [{ id: 'qwen-test', name: 'Qwen Test', contextWindow: 32768, maxTokens: 4096, input: ['text'] }],
+    }, { services: { attachments: { readImage: async () => ({ data: image }) } } })
+    await assert.rejects(
+      collect(textOnly.stream({
+        provider: 'bailian',
+        model: 'qwen-test',
+        messages: [{ role: 'user', content: [{ type: 'image', attachment: { mediaType: 'image/png' } }] }],
+      })),
+      (error) => {
+        assert.equal(error.code, 'UNSUPPORTED_CONTENT')
+        assert.match(error.message, /accepts text only/)
+        return true
+      },
+    )
+  } finally {
+    await fake.close()
+  }
+})
+
+test('refuses an image above the per-image budget', async () => {
+  const fake = await fakeBailian(response => sse(response, [{ choices: [{ delta: {}, finish_reason: 'stop' }] }]))
+  try {
+    const adapter = adapterFor(fake.baseURL, {}, {
+      services: { attachments: { readImage: async () => ({ data: Buffer.alloc(4 * 1024 * 1024 + 1, 1) }) } },
+    })
+    await assert.rejects(
+      collect(adapter.stream({
+        provider: 'bailian',
+        model: 'qwen-test',
+        messages: [{ role: 'user', content: [{ type: 'image', attachment: { mediaType: 'image/png' } }] }],
+      })),
+      (error) => {
+        assert.equal(error.code, 'IMAGE_OFFLOAD_REQUIRED')
+        assert.match(error.message, /per image/)
+        return true
+      },
+    )
+    assert.equal(fake.seen.calls, 0, 'an over-budget image never reaches the endpoint')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('refuses a request body above the overall cap', async () => {
+  const fake = await fakeBailian(response => sse(response, [{ choices: [{ delta: {}, finish_reason: 'stop' }] }]))
+  try {
+    const adapter = adapterFor(fake.baseURL)
+    await assert.rejects(
+      collect(adapter.stream({
+        provider: 'bailian',
+        model: 'qwen-test',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'x'.repeat(8 * 1024 * 1024 + 64) }] }],
+      })),
+      (error) => {
+        assert.equal(error.code, 'INVALID_REQUEST')
+        assert.match(error.message, /byte cap/)
+        return true
+      },
+    )
+    assert.equal(fake.seen.calls, 0)
   } finally {
     await fake.close()
   }

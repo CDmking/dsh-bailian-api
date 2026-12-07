@@ -1,9 +1,28 @@
 {
   "name": "@cdmking/dsh-bailian-api",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Alibaba Cloud Bailian (Model Studio) model provider for DeepSeek Harness",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CDmking/dsh-bailian-api.git"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "aliyun",
+    "bailian",
+    "dashscope",
+    "qwen",
+    "llm"
+  ],
   "type": "module",
+  "scripts": {
+    "test": "node --test tests/",
+    "check": "node --check index.js && node --check client.js && node --check src/adapter.js && node --check src/config.js && node --check src/discovery.js && node --check src/errors.js && node --check src/stream.js && node --check src/wire.js && node --check src/thinking-caps.js"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

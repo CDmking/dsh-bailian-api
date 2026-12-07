@@ -175,3 +175,50 @@ test('reports an authentication refusal without falling back', async () => {
   })
   assert.equal(requests.length, 1)
 })
+
+test('keeps only models whose capabilities include TG', async () => {
+  const rows = [
+    { model: 'qwen-text', capabilities: ['TG', 'Reasoning'] },
+    { model: 'qwen-realtime-only', capabilities: ['Realtime-Chatting'] },
+    { model: 'qwen-both', capabilities: ['TG', 'Realtime-Chatting'] },
+    { model: 'qwen-omni', capabilities: ['Multimodal-Omni'] },
+    { model: 'qwen-no-caps', model_info: { context_window: 8192 } },
+    { model: 'qwen-vu', capabilities: ['VU'] },
+  ]
+  const result = await withFetch(async () => new Response(JSON.stringify({
+    success: true,
+    output: { total: rows.length, models: rows },
+  }), { status: 200 }), () => discoverBailianModels(
+    { provider: 'bailian', baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+    { profile: () => profile(), resolveCredential: async () => 'stored-key' },
+  ))
+  assert.deepEqual(result.map(model => model.id), ['qwen-text', 'qwen-both'])
+})
+
+test('accepts workspace and dashscope hosts, rejects other aliyun hosts', async () => {
+  const urls = []
+  const fetchOnce = async url => {
+    urls.push(String(url))
+    return new Response(JSON.stringify({ success: true, output: { total: 0, models: [] } }), { status: 200 })
+  }
+  await withFetch(fetchOnce, async () => {
+    await discoverBailianModels(
+      { provider: 'bailian', baseURL: 'https://llm-abc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1' },
+      { profile: () => profile(), resolveCredential: async () => 'stored-key' },
+    )
+    await discoverBailianModels(
+      { provider: 'bailian', baseURL: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1' },
+      { profile: () => profile(), resolveCredential: async () => 'stored-key' },
+    )
+  })
+  assert.equal(urls[0], 'https://llm-abc.cn-beijing.maas.aliyuncs.com/api/v1/models?page_no=1&page_size=100&language=zh-CN')
+  assert.match(urls[1], /^https:\/\/dashscope-intl\.aliyuncs\.com\/api\/v1\/models\?/)
+
+  await assert.rejects(
+    discoverBailianModels(
+      { provider: 'bailian', baseURL: 'https://gateway.aliyuncs.com/compatible-mode/v1' },
+      { profile: () => profile(), resolveCredential: async () => 'stored-key' },
+    ),
+    { code: 'INVALID_REQUEST' },
+  )
+})

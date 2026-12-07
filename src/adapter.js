@@ -4,21 +4,46 @@
  * vocabulary by `wire.js` and `stream.js`.
  */
 
-import { buildRequestBody, effortsOf } from './wire.js'
+import { buildRequestBody, effortsOf, MAX_REQUEST_BYTES } from './wire.js'
 import { parseSse, translate } from './stream.js'
 import { failure, httpFailure, thinkingRefused } from './errors.js'
 import { overrideFor } from './thinking-caps.js'
+import { createRequire } from 'node:module'
 
 const HARNESS_URL = 'https://github.com/deepseek-ai/deepseek-harness'
-const HARNESS_VERSION = typeof process !== 'undefined' && typeof process.env?.DSH_VERSION === 'string' && process.env.DSH_VERSION.length > 0
-  ? process.env.DSH_VERSION
-  : '0.2.3'
+/**
+ * Version reported in the attribution header. The installed harness package is
+ * the single source of truth; `DSH_VERSION` is a launcher override and the
+ * pinned value is only a last-resort fallback when neither resolves.
+ */
+function harnessVersion() {
+  try {
+    const require = createRequire(import.meta.url)
+    const manifest = require('@deepseek-ai/dsh-llm/package.json')
+    if (typeof manifest?.version === 'string' && manifest.version.length > 0) return manifest.version
+  } catch (_harnessNotResolvable) {
+    // A linked plugin outside the harness' dependency tree still works.
+  }
+  if (typeof process !== 'undefined' && typeof process.env?.DSH_VERSION === 'string' && process.env.DSH_VERSION.length > 0) {
+    return process.env.DSH_VERSION
+  }
+  return '0.2.3-alpha.4'
+}
+const HARNESS_VERSION = harnessVersion()
+/** RFC 9110 product token, optionally with a `/version` part. */
+const PRODUCT_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+(?:\/[!#$%&'*+.^_`|~0-9A-Za-z-]+)?$/
 /** One request may run for five minutes before the engine aborts it. */
 const REQUEST_TIMEOUT_MS = 300000
 
-/** Attribution header every provider request must carry. */
+/**
+ * Attribution header every provider request must carry, optionally followed by
+ * the launcher's RFC 9110 suffix (`DSH_USER_AGENT_SUFFIX`). An invalid suffix is
+ * ignored rather than allowed to fail every model request.
+ */
 export function attributionHeaders() {
-  return { 'user-agent': `deepseek-harness/${HARNESS_VERSION} (+${HARNESS_URL})` }
+  const base = `deepseek-harness/${HARNESS_VERSION} (+${HARNESS_URL})`
+  const suffix = typeof process !== 'undefined' ? process.env?.DSH_USER_AGENT_SUFFIX : undefined
+  return { 'user-agent': typeof suffix === 'string' && PRODUCT_TOKEN.test(suffix) ? `${base} ${suffix}` : base }
 }
 
 export class BailianAdapter {
@@ -180,10 +205,18 @@ export class BailianAdapter {
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     const live = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
     const send = async () => {
+      const payload = JSON.stringify(body)
+      const payloadBytes = new TextEncoder().encode(payload).byteLength
+      if (payloadBytes > MAX_REQUEST_BYTES) {
+        throw failure(
+          'INVALID_REQUEST',
+          `Aliyun Bailian request body is ${payloadBytes} bytes, above the ${MAX_REQUEST_BYTES}-byte cap. Remove an attachment or shorten the prompt.`,
+        )
+      }
       try {
         return await fetch(`${profile.baseURL}/chat/completions`, {
           method: 'POST',
-          body: JSON.stringify(body),
+          body: payload,
           headers,
           signal: live,
           redirect: 'error',

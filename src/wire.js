@@ -10,6 +10,12 @@
  */
 
 import { DEFAULT_EFFORTS, thinkingBudget, thinkingEnabled, thinkingPolicy } from './config.js'
+import { failure } from './errors.js'
+
+/** Bailian's per-image ceiling for inline base64 image parts. */
+export const MAX_IMAGE_BYTES = 4 * 1024 * 1024
+/** Overall request-body ceiling; base64 inflates an image by roughly 4/3. */
+export const MAX_REQUEST_BYTES = 8 * 1024 * 1024
 
 /** Join the text blocks of one content list, preserving order. */
 export function textOf(blocks) {
@@ -21,7 +27,13 @@ export function textOf(blocks) {
 async function imageDataUrl(block, context) {
   const ref = block.attachment
   if (context.model.input.includes('image') === false) {
-    return { type: 'text', text: `[image omitted because ${context.model.id} accepts text only]` }
+    // The model was declared text-only: silently replacing the image would let a
+    // non-DSH caller believe the model saw it. DSH itself refuses such a request
+    // before dispatch (localized toast); this covers other callers.
+    throw failure(
+      'UNSUPPORTED_CONTENT',
+      `model "${context.model.id}" accepts text only; remove the image or choose a vision model`,
+    )
   }
   const attachments = context.attachments
   if (attachments === undefined || ref === undefined) {
@@ -29,9 +41,25 @@ async function imageDataUrl(block, context) {
   }
   try {
     const stored = await attachments.readImage(ref, context.signal)
+    if (stored.data.byteLength > MAX_IMAGE_BYTES) {
+      throw failure(
+        'IMAGE_OFFLOAD_REQUIRED',
+        `image is ${stored.data.byteLength} bytes; Aliyun Bailian accepts at most ${MAX_IMAGE_BYTES} bytes per image. Remove or compress it.`,
+      )
+    }
     const base64 = Buffer.from(stored.data).toString('base64')
+    context.images.encoded += base64.length
+    if (context.images.encoded > MAX_REQUEST_BYTES) {
+      throw failure(
+        'IMAGE_OFFLOAD_REQUIRED',
+        `images total more than ${MAX_REQUEST_BYTES} bytes in this request; remove or compress one.`,
+      )
+    }
     return { type: 'image_url', image_url: { url: `data:${ref.mediaType};base64,${base64}` } }
   } catch (error) {
+    // Classification failures raised above are terminal; a failed attachment
+    // read still falls back to a placeholder that names the read error.
+    if (error instanceof Error && error.name === 'BailianError') throw error
     return { type: 'text', text: `[image omitted: ${error instanceof Error ? error.message : String(error)}]` }
   }
 }
@@ -105,6 +133,7 @@ function toolMessage(message) {
  */
 export async function buildRequestBody(options, context) {
   const { profile, model } = context
+  const wireContext = { ...context, images: { encoded: 0 } }
   const systemParts = []
   if (typeof options.system === 'string' && options.system.trim().length > 0) systemParts.push(options.system)
   const turns = []
@@ -119,7 +148,7 @@ export async function buildRequestBody(options, context) {
         // already projected them away for a route that declares none.
         break
       case 'user': {
-        const content = await userContent(message.content, context)
+        const content = await userContent(message.content, wireContext)
         if (content !== undefined) turns.push({ role: 'user', content })
         break
       }

@@ -25,15 +25,13 @@ const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 /** One listing request may run for five minutes before it is aborted. */
 const REQUEST_TIMEOUT_MS = 300000
 
-/** Capabilities that describe a model able to serve a chat completion. */
-const CHAT_CAPABILITIES = new Set([
-  'TG',
-  'Reasoning',
-  'VU',
-  'Multimodal-Omni',
-  'Realtime-Omni',
-  'Realtime-Chatting',
-])
+/**
+ * The only capability that marks a catalog row as a chat-completions target.
+ * `Reasoning`/`VU` are attributes of a text-generation model, but
+ * `Realtime-*`/`Omni` rows are separate realtime APIs that fail a chat request;
+ * a model that supports both is still listed because `TG` is present.
+ */
+const CHAT_CAPABILITY = 'TG'
 
 /** A positive integer, or `undefined` when the field is absent or unusable. */
 function positive(value) {
@@ -63,16 +61,14 @@ function inputModalities(requestModality) {
  * Whether one native catalog entry can serve a chat completion. The listing
  * also contains image, video, speech, embedding, and 3D models; offering those
  * in a chat provider's model picker would let the user select a model every
- * request fails on. An entry with no capabilities array is kept when it
- * discloses a context window, because refusing an otherwise complete row is
- * worse than letting the user remove it.
+ * request fails on. A row without `capabilities` is not guessed at: the card
+ * asks the user to type an id instead, and typing one still works.
  * @param {object} model - one `output.models` entry.
  * @returns {boolean} true when the row belongs in a chat model list.
  */
 function isChatModel(model) {
   const capabilities = Array.isArray(model?.capabilities) ? model.capabilities : []
-  if (capabilities.some(capability => CHAT_CAPABILITIES.has(capability))) return true
-  return capabilities.length === 0 && positive(model?.model_info?.context_window) !== undefined
+  return capabilities.includes(CHAT_CAPABILITY)
 }
 
 /**
@@ -88,7 +84,12 @@ function nativeModelsURL(baseURL) {
   } catch (_invalidURL) {
     return undefined
   }
-  if (!parsed.hostname.endsWith('.aliyuncs.com')) return undefined
+  // Only the model-studio hosts expose the native catalog: the public
+  // `dashscope[-*]` domains and per-workspace `*.maas.aliyuncs.com` gateways.
+  // A random `*.aliyuncs.com` host is a custom gateway, not a catalog.
+  const nativeHost = /^dashscope(?:-[a-z0-9-]+)?\.aliyuncs\.com$/i.test(parsed.hostname)
+    || /^(?:[a-z0-9][a-z0-9_-]*\.)+maas\.aliyuncs\.com$/i.test(parsed.hostname)
+  if (!nativeHost) return undefined
   return `${parsed.origin}/api/v1/models`
 }
 
@@ -176,6 +177,8 @@ async function readNativeCatalog(url, key, options) {
   const models = []
   const seen = new Set()
   for (let page = 1; page <= NATIVE_MAX_PAGES; page += 1) {
+    // The native listing has no locale field in the discovery contract yet
+    // (OPTIMIZATION-PLAN §7.2); keep the endpoint's documented default.
     const query = new URLSearchParams({
       page_no: String(page),
       page_size: String(NATIVE_PAGE_SIZE),
