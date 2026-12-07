@@ -54,6 +54,9 @@ const ModelEntry = Schema.object({
    * "no longer listed" warning skips it.
    */
   custom: Schema.boolean().default(false),
+  /** Where the card took the capacity from, so it can label the value after a reload. */
+  contextSource: Schema.string().default('manual'),
+  maxSource: Schema.string().default('manual'),
 })
 
 /**
@@ -111,6 +114,8 @@ function modelEntry(entry) {
     maxReasoningTokens: Number.isFinite(reasoningCap) && reasoningCap > 0 ? Math.floor(reasoningCap) : undefined,
     thinkingOffUnsupported: entry.thinkingOffUnsupported === true,
     custom: entry.custom === true,
+    contextSource: entry.contextSource === 'declared' || entry.contextSource === 'default' ? entry.contextSource : 'manual',
+    maxSource: entry.maxSource === 'declared' || entry.maxSource === 'default' ? entry.maxSource : 'manual',
   }
 }
 

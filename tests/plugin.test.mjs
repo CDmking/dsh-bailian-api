@@ -167,6 +167,8 @@ test('accepts the model rows the card writes back', () => {
     reasoningEfforts: [],
     thinkingOffUnsupported: false,
     custom: false,
+    contextSource: 'manual',
+    maxSource: 'manual',
   }])
 })
 
