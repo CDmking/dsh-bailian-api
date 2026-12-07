@@ -6,7 +6,8 @@
 
 import { buildRequestBody, effortsOf } from './wire.js'
 import { parseSse, translate } from './stream.js'
-import { failure, httpFailure } from './errors.js'
+import { failure, httpFailure, thinkingRefused } from './errors.js'
+import { overrideFor } from './thinking-caps.js'
 
 const HARNESS_URL = 'https://github.com/deepseek-ai/deepseek-harness'
 const HARNESS_VERSION = typeof process !== 'undefined' && typeof process.env?.DSH_VERSION === 'string' && process.env.DSH_VERSION.length > 0
@@ -68,11 +69,11 @@ export class BailianAdapter {
   }
 
   async resolveModel(provider, model) {
-    return this.modelInfo(provider, this.entryOf(model))
+    return this.modelInfo(provider, this.resolvedEntry(model))
   }
 
   async prepareCall(provider, model) {
-    const entry = this.entryOf(model)
+    const entry = this.declaredEntry(model)
     return {
       model: this.modelInfo(provider, entry),
       stream: options => this.generate(options, entry),
@@ -80,16 +81,43 @@ export class BailianAdapter {
   }
 
   stream(options) {
-    return this.generate(options, this.entryOf(options.model))
+    return this.generate(options, this.declaredEntry(options.model))
   }
 
-  /** One catalog entry, or the not-owned failure. */
-  entryOf(model) {
+  /**
+   * One declared catalog entry, or the not-owned failure. Request dispatch
+   * requires a declaration: this route must know the capacities it advertised.
+   */
+  declaredEntry(model) {
     const entry = this.dependencies.config().models.find(candidate => candidate.id === model)
     if (entry === undefined) {
       throw failure('UNKNOWN_MODEL', `Aliyun Bailian model "${model}" is not declared by this provider route`)
     }
     return entry
+  }
+
+  /**
+   * Metadata for one exact model. Unlike {@link declaredEntry}, this accepts an
+   * unlisted model: `resolveModel` is an advisory lookup, and core routing
+   * accepts model ids no catalog advertises. An unknown id resolves to the
+   * text-only defaults built-in adapters use, so existing sessions keep a label;
+   * the actual request still fails `UNKNOWN_MODEL` at dispatch.
+   */
+  resolvedEntry(model) {
+    const entry = this.dependencies.config().models.find(candidate => candidate.id === model)
+    if (entry !== undefined) return entry
+    return {
+      id: model,
+      name: model,
+      contextWindow: 131072,
+      maxTokens: 8192,
+      input: ['text'],
+      thinking: false,
+      reasoningEfforts: [],
+      defaultEffort: undefined,
+      maxReasoningTokens: undefined,
+      thinkingOffUnsupported: false,
+    }
   }
 
   /** Advertised metadata for one entry. */
@@ -136,7 +164,12 @@ export class BailianAdapter {
     }
     const attachments = this.dependencies.service('attachments')
     const modelKey = `${options.provider ?? profile.provider}:${options.model}`
-    const thinkingUnsupported = entry.thinkingOffUnsupported === true || this.thinkingRejected.has(modelKey)
+    // Three independent sources can mark a model as refusing `false`: the
+    // durable model entry, the process-local refusal memory, and the internal
+    // community-override seam (which ships empty and never fetches).
+    const thinkingUnsupported = entry.thinkingOffUnsupported === true
+      || this.thinkingRejected.has(modelKey)
+      || overrideFor(options.provider ?? profile.provider, options.model)?.thinkingOffUnsupported === true
     const body = await buildRequestBody(options, { profile, model: entry, attachments, signal, thinkingUnsupported })
     const headers = {
       ...attributionHeaders(),
@@ -166,13 +199,13 @@ export class BailianAdapter {
     let response = await send()
     if (!response.ok) {
       const text = await response.text().catch(() => '')
-      const classified = httpFailure(response.status, text, response.headers)
+      const classified = httpFailure(response.status, text, response.headers, { kind: 'chat', model: options.model })
       // A model that rejects `enable_thinking: false` (400/422 naming it) is
       // retried once without the field; the refusal is remembered in-process so
       // later requests for this model follow its default directly.
       const refusingThinking = body.enable_thinking === false
         && (response.status === 400 || response.status === 422)
-        && /enable_thinking|thinking/i.test(text)
+        && thinkingRefused(text)
       if (refusingThinking === false) throw classified
       delete body.enable_thinking
       this.thinkingRejected.add(modelKey)
@@ -182,7 +215,7 @@ export class BailianAdapter {
       response = await send()
       if (!response.ok) {
         const retryText = await response.text().catch(() => '')
-        throw httpFailure(response.status, retryText, response.headers)
+        throw httpFailure(response.status, retryText, response.headers, { kind: 'chat', model: options.model })
       }
     }
     if (response.body === null) throw failure('EMPTY_RESPONSE', 'Aliyun Bailian returned no response body')

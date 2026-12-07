@@ -17,6 +17,8 @@ function recordingContext(providers = []) {
     discoveryNs: undefined,
     discovery: undefined,
     listeners: [],
+    replacements: [],
+    directoryReplacements: [],
   }
   const ctx = {
     fiber: { id: 'test' },
@@ -29,11 +31,21 @@ function recordingContext(providers = []) {
       registerAdapter(routes, adapter) {
         recorded.routes = routes
         recorded.adapter = adapter
-        return { replace(next) { recorded.routes = next } }
+        return {
+          replace(next) {
+            recorded.replacements.push([...next])
+            recorded.routes = next
+          },
+        }
       },
       registerConfigurableProviders(entries) {
         recorded.directory = entries
-        return { replace() {} }
+        return {
+          replace(next) {
+            recorded.directoryReplacements.push(next)
+            recorded.directory = next
+          },
+        }
       },
       registerModelDiscovery(namespace, discover) {
         recorded.discoveryNs = namespace
@@ -153,4 +165,28 @@ test('accepts the model rows the card writes back', () => {
     reasoningEfforts: [],
     thinkingOffUnsupported: false,
   }])
+})
+
+test('announces a live model-list change so the picker refreshes', async () => {
+  const { updateVolatile } = await import('@deepseek-ai/cosmokit')
+  const { ctx, recorded } = recordingContext()
+  const config = Config(CONFIG)
+  apply(ctx, config)
+  const listener = recorded.listeners.find(([event]) => event === 'loader/volatile-update')[1]
+
+  // A live thinking-mode edit changes no advertised model metadata.
+  updateVolatile(config.thinking.mode, Config({ thinking: { mode: 'on' } }).thinking.mode)
+  listener()
+  assert.equal(recorded.replacements.length, 0)
+
+  // A new model list does, and announces it through the adapter registration.
+  updateVolatile(config.models, Config({ models: [{ id: 'qwen-new', name: 'Qwen New' }] }).models)
+  listener()
+  assert.deepEqual(recorded.replacements, [['bailian']])
+
+  // A display-name edit also refreshes the directory row the page renders.
+  updateVolatile(config.displayName, Config({ displayName: 'Bailian 2' }).displayName)
+  listener()
+  assert.equal(recorded.replacements.length, 2)
+  assert.equal(recorded.directory.at(-1).displayName, 'Bailian 2')
 })

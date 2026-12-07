@@ -48,7 +48,15 @@ export function apply(ctx, config) {
   }
   try {
     const registration = ctx.llm.registerAdapter([profile.provider], adapter)
-    ctx.llm.registerConfigurableProviders([{
+    const directoryEntry = live => ({
+      provider: live.provider,
+      displayName: live.displayName,
+      settingsNs: SETTINGS_NS,
+      settingsPath: [],
+      defaultBaseURL: live.baseURL,
+      nativeAuth: { env: [live.apiKeyEnv], oauth: false },
+    })
+    const directory = ctx.llm.registerConfigurableProviders([{
       provider: profile.provider,
       displayName: profile.displayName,
       settingsNs: SETTINGS_NS,
@@ -64,10 +72,26 @@ export function apply(ctx, config) {
       resolveCredential: () => adapter.resolveCredential(live()),
       signal,
     })), 'dsh-bailian-api: model discovery')
+    // A live edit changes what the chat model picker advertises; announce it.
+    // `provider` is not volatile (renaming the route needs a restart), so the
+    // comparison covers exactly the live facts a picker renders.
+    const liveSignature = value => JSON.stringify([value.displayName, value.models])
+    const directorySignature = value => JSON.stringify([value.displayName, value.baseURL, value.apiKeyEnv])
+    let adapterSignature = liveSignature(profile)
+    let directoryKey = directorySignature(profile)
     ctx.on('loader/volatile-update', () => {
       try {
         const next = live()
-        if (next.provider !== profile.provider) registration.replace([next.provider])
+        const nextAdapterSignature = liveSignature(next)
+        if (nextAdapterSignature !== adapterSignature) {
+          adapterSignature = nextAdapterSignature
+          registration.replace([next.provider])
+        }
+        const nextDirectoryKey = directorySignature(next)
+        if (nextDirectoryKey !== directoryKey) {
+          directoryKey = nextDirectoryKey
+          directory.replace([directoryEntry(next)])
+        }
       } catch (error) {
         ctx.logger?.warn?.('dsh-bailian-api: could not apply an updated provider profile: %o', error)
       }

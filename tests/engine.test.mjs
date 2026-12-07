@@ -168,7 +168,7 @@ test('maps a refused request onto a classified failure', async () => {
       (error) => {
         assert.equal(error.code, 'AUTH')
         assert.equal(error.failure.status, 401)
-        assert.match(error.message, /InvalidApiKey/)
+        assert.match(error.message, /rejected the API key/)
         return true
       },
     )
@@ -338,6 +338,84 @@ test('caps max_completion_tokens at the model entry', async () => {
       maxTokens: 999999,
     }))
     assert.equal(fake.seen.body.max_completion_tokens, 4096)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('raises EMPTY_RESPONSE for a terminal stop with no content', async () => {
+  const fake = await fakeBailian(response => sse(response, [
+    { choices: [{ delta: {}, finish_reason: 'stop' }] },
+  ]))
+  try {
+    const adapter = adapterFor(fake.baseURL)
+    await assert.rejects(
+      collect(adapter.stream({ provider: 'bailian', model: 'qwen-test', messages: [] })),
+      (error) => {
+        assert.equal(error.code, 'EMPTY_RESPONSE')
+        assert.match(error.message, /no content/)
+        return true
+      },
+    )
+  } finally {
+    await fake.close()
+  }
+})
+
+test('keeps a length stop with no content as a bounded empty answer', async () => {
+  const fake = await fakeBailian(response => sse(response, [
+    { choices: [{ delta: {}, finish_reason: 'length' }] },
+  ]))
+  try {
+    const adapter = adapterFor(fake.baseURL)
+    const chunks = await collect(adapter.stream({ provider: 'bailian', model: 'qwen-test', messages: [] }))
+    assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'max-tokens' } })
+  } finally {
+    await fake.close()
+  }
+})
+
+test('classifies a moderated completion as CONTENT_REFUSED', async () => {
+  const fake = await fakeBailian(response => sse(response, [
+    { choices: [{ delta: { content: 'partial' } }] },
+    { choices: [{ delta: {}, finish_reason: 'content_filter' }] },
+  ]))
+  try {
+    const adapter = adapterFor(fake.baseURL)
+    const chunks = []
+    await assert.rejects(
+      (async () => {
+        for await (const chunk of adapter.stream({ provider: 'bailian', model: 'qwen-test', messages: [] })) chunks.push(chunk)
+      })(),
+      (error) => {
+        assert.equal(error.code, 'CONTENT_REFUSED')
+        assert.match(error.message, /content filter/)
+        return true
+      },
+    )
+    const opens = chunks.filter(chunk => chunk.type === 'block-start')
+    const closes = chunks.filter(chunk => chunk.type === 'block-end')
+    assert.equal(opens.length, closes.length, 'no block is left open')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('resolves an undeclared model to text-only defaults but refuses to dispatch it', async () => {
+  const fake = await fakeBailian(response => sse(response, [
+    { choices: [{ delta: { content: 'ok' } }] },
+    { choices: [{ delta: {}, finish_reason: 'stop' }] },
+  ]))
+  try {
+    const adapter = adapterFor(fake.baseURL)
+    const info = await adapter.resolveModel('bailian', 'qwen-removed')
+    assert.equal(info.id, 'qwen-removed')
+    assert.equal(info.name, 'qwen-removed')
+    assert.deepEqual(info.inputModalities, ['text'])
+    assert.equal(info.context.contextWindow, 131072)
+    assert.equal(info.defaultMaxTokens, 8192)
+    await assert.rejects(adapter.prepareCall('bailian', 'qwen-removed'), { code: 'UNKNOWN_MODEL' })
+    assert.equal(fake.seen.calls, 0, 'no request is spent on an undeclared model')
   } finally {
     await fake.close()
   }

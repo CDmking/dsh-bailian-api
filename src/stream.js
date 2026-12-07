@@ -94,6 +94,8 @@ export async function* translate(events) {
   let usage
   let finishReason
   let sawTool = false
+  /** Whether any content block ever opened: a zero-block completion is degenerate. */
+  let produced = false
 
   const closeReasoning = function* () {
     if (reasoning === null) return
@@ -125,6 +127,7 @@ export async function* translate(events) {
       yield* closeText()
       if (reasoning === null) {
         reasoning = { index: nextIndex++, text: '' }
+        produced = true
         yield { type: 'block-start', index: reasoning.index, blockType: 'reasoning' }
       }
       reasoning.text += reasoningText
@@ -139,6 +142,7 @@ export async function* translate(events) {
       yield* closeReasoning()
       if (text === null) {
         text = { index: nextIndex++, text: '' }
+        produced = true
         yield { type: 'block-start', index: text.index, blockType: 'text' }
       }
       text.text += textDelta
@@ -158,6 +162,7 @@ export async function* translate(events) {
         if (open === undefined) {
           open = { index: nextIndex++, id: rawId ?? `call_${key}`, name: name ?? '', arguments: '' }
           calls.set(key, open)
+          produced = true
           yield { type: 'block-start', index: open.index, blockType: 'tool-call' }
         } else {
           if (rawId !== undefined) open.id = rawId
@@ -179,6 +184,22 @@ export async function* translate(events) {
 
   yield* closeReasoning()
   yield* closeText()
+  // Bailian reports a moderated completion as a normal terminal stop; the
+  // harness has a dedicated code for it, and content the filter removed must
+  // not look like an ordinary empty turn.
+  if (finishReason === 'content_filter') {
+    throw failure(
+      'CONTENT_REFUSED',
+      'Aliyun Bailian blocked this response with its content filter. Rephrase the request or switch models.',
+    )
+  }
+  // A terminal stop with no block at all is the degenerate completion the
+  // harness asks adapters to raise as EMPTY_RESPONSE: it is retryable, while an
+  // empty assistant message would silently end the turn. A `length` stop is
+  // left alone because the caller asked for a bounded (possibly zero-token) answer.
+  if (produced === false && finishReason !== 'length') {
+    throw failure('EMPTY_RESPONSE', 'Aliyun Bailian returned no content. Retry, or switch models.')
+  }
   for (const open of [...calls.values()].sort((left, right) => left.index - right.index)) {
     yield {
       type: 'block-end',

@@ -98,7 +98,8 @@ test('reports an absent native catalog without a fallback', async () => {
         { profile: () => profile(), resolveCredential: async () => 'stored-key' },
       ),
       (error) => {
-        assert.equal(error.code, 'NOT_FOUND')
+        assert.equal(error.code, 'HTTP_404')
+        assert.match(error.message, /no \/api\/v1\/models listing/)
         return true
       },
     )
@@ -167,7 +168,7 @@ test('reports an authentication refusal without falling back', async () => {
       ),
       (error) => {
         assert.equal(error.code, 'AUTH')
-        assert.match(error.message, /InvalidApiKey/)
+        assert.match(error.message, /rejected the API key/)
         return true
       },
     )

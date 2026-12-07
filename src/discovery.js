@@ -152,12 +152,9 @@ async function getJSON(url, key, options) {
   }
   if (!response.ok) {
     const text = await response.text().catch(() => '')
-    if (response.status === 404) {
-      throw failure('NOT_FOUND', `Aliyun Bailian model listing is unavailable at ${url}`, { status: 404 })
-    }
-    const mapped = httpFailure(response.status, text, response.headers)
-    mapped.message = mapped.message.replace('Aliyun Bailian request failed', 'Aliyun Bailian model listing failed')
-    throw mapped
+    // The listing shares the chat route's classification, but a 404 here means
+    // the endpoint has no native catalog at all (HTTP_404), never UNKNOWN_MODEL.
+    throw httpFailure(response.status, text, response.headers, { kind: 'listing' })
   }
   const text = await readBounded(response, url)
   try {

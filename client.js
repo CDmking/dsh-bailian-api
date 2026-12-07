@@ -313,7 +313,14 @@ window.__ModuleLoader__.load({
       const credentials = props.credentials
       const llm = props.llm
       const t = props.t
-      const target = props.provider !== undefined && props.provider.provider === PROVIDER
+      /**
+       * Route id this card's discovery request names. The slot is already keyed by
+       * the adapter's settings namespace, so a renamed `provider` must not hide the
+       * card; fall back to the shipped route only when the owner passes none.
+       */
+      const routeProvider = props.provider !== undefined && typeof props.provider.provider === 'string' && props.provider.provider.length > 0
+        ? props.provider.provider
+        : PROVIDER
       const [state, setState] = React.useState({
         loading: true,
         mode: 'public-cn-beijing',
@@ -344,7 +351,6 @@ window.__ModuleLoader__.load({
       const customModelFieldId = React.useId()
 
       React.useEffect(() => {
-        if (!target) return undefined
         let live = true
         setState(current => ({ ...current, loading: true }))
         Promise.resolve(settings.describe()).then(result => {
@@ -383,7 +389,7 @@ window.__ModuleLoader__.load({
           setState(current => ({ ...current, loading: false, status: { kind: 'error', text: String(t('loadFailed')) + String(error && error.message ? error.message : error) } }))
         })
         return () => { live = false }
-      }, [target, settings, credentials, t])
+      }, [settings, credentials, t])
 
       /** The endpoint the form currently shows, or a key naming what is wrong with it. */
       const draftEndpoint = () => {
@@ -412,7 +418,7 @@ window.__ModuleLoader__.load({
           return
         }
         setState(current => ({ ...current, catalogBusy: true, catalogError: null }))
-        const request = { provider: PROVIDER, baseURL: endpoint.url }
+        const request = { provider: routeProvider, baseURL: endpoint.url }
         const typed = state.apiKey.trim()
         if (typed.length > 0) request.apiKey = typed
         Promise.resolve(llm.discoverModels(ROW_NS, request)).then(result => {
@@ -438,14 +444,12 @@ window.__ModuleLoader__.load({
       // First-run help: an already-saved key with no stored models opens the
       // card and fills the picker without another click.
       React.useEffect(() => {
-        if (state.loading || !target || autoFetched.current) return
+        if (state.loading || autoFetched.current) return
         if (state.models.length > 0 || !state.keyConfigured) return
         if (llm === undefined || typeof llm.discoverModels !== 'function') return
         autoFetched.current = true
         loadModelList()
-      }, [state.loading, state.keyConfigured, state.models.length, target])
-
-      if (!target) return null
+      }, [state.loading, state.keyConfigured, state.models.length])
 
       const mode = MODE_BY_ID[state.mode] === undefined ? MODE_BY_ID['public-cn-beijing'] : MODE_BY_ID[state.mode]
       const disabled = state.busy || state.loading
