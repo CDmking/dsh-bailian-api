@@ -193,11 +193,13 @@ async function readNativeCatalog(url, key, options) {
       seen.add(id)
       const contextWindow = positive(model.model_info?.context_window)
       const maxTokens = positive(model.model_info?.max_output_tokens)
+      const maxReasoningTokens = positive(model.model_info?.max_reasoning_tokens)
       models.push({
         id,
         name: label(model.name) ?? id,
         ...contextWindow === undefined ? {} : { contextWindow },
         ...maxTokens === undefined ? {} : { maxTokens },
+        ...maxReasoningTokens === undefined ? {} : { maxReasoningTokens },
         inputModalities: inputModalities(model.inference_metadata?.request_modality),
       })
     }

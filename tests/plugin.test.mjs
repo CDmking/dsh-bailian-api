@@ -151,5 +151,6 @@ test('accepts the model rows the card writes back', () => {
     input: ['text'],
     thinking: false,
     reasoningEfforts: [],
+    thinkingOffUnsupported: false,
   }])
 })

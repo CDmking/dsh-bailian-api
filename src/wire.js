@@ -9,7 +9,7 @@
  * keeps `reasoning_content` only when the deployment asks for it.
  */
 
-import { DEFAULT_EFFORTS, thinkingBudget, thinkingEnabled } from './config.js'
+import { DEFAULT_EFFORTS, thinkingBudget, thinkingEnabled, thinkingPolicy } from './config.js'
 
 /** Join the text blocks of one content list, preserving order. */
 export function textOf(blocks) {
@@ -147,21 +147,27 @@ export async function buildRequestBody(options, context) {
   }))
   if (tools.length > 0) body.tools = tools
 
-  const maxTokens = typeof options.maxTokens === 'number' && options.maxTokens > 0
+  const requestedMaxTokens = typeof options.maxTokens === 'number' && options.maxTokens > 0
     ? options.maxTokens
     : model.maxTokens
   // Bailian's current chat models take the OpenAI-compatible output cap name.
-  body.max_completion_tokens = maxTokens
+  // The model entry is the ceiling: a caller asking for more than the model was
+  // configured to emit is clamped rather than trusted.
+  body.max_completion_tokens = Math.min(requestedMaxTokens, model.maxTokens)
 
   if (typeof options.temperature === 'number') {
     body.temperature = Math.min(1.99, Math.max(0, options.temperature))
   }
   if (Array.isArray(options.stop) && options.stop.length > 0) body.stop = options.stop
 
-  if (thinkingEnabled(profile, model)) {
+  const policy = thinkingPolicy(profile, model, context.thinkingUnsupported === true)
+  if (policy === 'on') {
     body.enable_thinking = true
     body.thinking_budget = thinkingBudget(profile, model, options.reasoningEffort)
     if (profile.thinking.preserve) body.preserve_thinking = true
+  } else if (policy === 'off') {
+    // Mixed-thinking models default to ON; "off" must be stated explicitly.
+    body.enable_thinking = false
   }
 
   body.stream_options = { include_usage: true }

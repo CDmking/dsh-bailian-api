@@ -37,6 +37,17 @@ const ModelEntry = Schema.object({
     name: Schema.string(),
   })).default([]),
   defaultEffort: Schema.string(),
+  /**
+   * Endpoint-disclosed cap on reasoning tokens (`model_info.max_reasoning_tokens`).
+   * Absent when the listing discloses none; the thinking budget is clamped to it.
+   */
+  maxReasoningTokens: Schema.number(),
+  /**
+   * The endpoint rejects `enable_thinking: false` for this model. Learned from a
+   * refused request or marked by hand; while true, requests follow the model
+   * default instead of asking for thinking off.
+   */
+  thinkingOffUnsupported: Schema.boolean().default(false),
 })
 
 /**
@@ -75,6 +86,7 @@ export const Config = Schema.object({
 /** One model entry after defaults. */
 function modelEntry(entry) {
   const input = Array.isArray(entry.input) ? entry.input.filter(value => value === 'text' || value === 'image') : []
+  const reasoningCap = Number(entry.maxReasoningTokens)
   return {
     id: entry.id,
     name: typeof entry.name === 'string' && entry.name.length > 0 ? entry.name : entry.id,
@@ -86,6 +98,8 @@ function modelEntry(entry) {
       ? entry.reasoningEfforts.filter(item => typeof item?.id === 'string' && item.id.length > 0)
       : [],
     defaultEffort: typeof entry.defaultEffort === 'string' && entry.defaultEffort.length > 0 ? entry.defaultEffort : undefined,
+    maxReasoningTokens: Number.isFinite(reasoningCap) && reasoningCap > 0 ? Math.floor(reasoningCap) : undefined,
+    thinkingOffUnsupported: entry.thinkingOffUnsupported === true,
   }
 }
 
@@ -140,13 +154,35 @@ export function thinkingEnabled(profile, entry) {
 }
 
 /**
+ * How one request should express its thinking setting.
+ *
+ * Bailian's mixed-thinking models default to thinking ON, so "off" has to be
+ * stated explicitly (`enable_thinking: false`). A few models only accept
+ * `true` and answer 400 to `false`; those may be marked (or learnt at runtime)
+ * as `thinkingOffUnsupported`, in which case the field is omitted and the
+ * request follows the model's own default.
+ * @param {object} profile - normalized profile.
+ * @param {object} entry - normalized model entry.
+ * @param {boolean} [unsupported] - the runtime also knows this model refuses `false`.
+ * @returns {'on'|'off'|'follow'} wire policy for `enable_thinking`.
+ */
+export function thinkingPolicy(profile, entry, unsupported) {
+  if (thinkingEnabled(profile, entry)) return 'on'
+  if (unsupported === true || entry.thinkingOffUnsupported === true) return 'follow'
+  return 'off'
+}
+
+/**
  * The thinking budget for one request.
  * @param {object} profile - normalized profile.
  * @param {object} entry - normalized model entry.
  * @param {string|undefined} effort - selected reasoning effort.
- * @returns {number} budget in tokens.
+ * @returns {number} budget in tokens, clamped to the model's disclosed reasoning cap.
  */
 export function thinkingBudget(profile, entry, effort) {
-  if (typeof effort === 'string' && Number.isFinite(EFFORT_BUDGETS[effort])) return EFFORT_BUDGETS[effort]
-  return profile.thinking.budget
+  const selected = typeof effort === 'string' && Number.isFinite(EFFORT_BUDGETS[effort])
+    ? EFFORT_BUDGETS[effort]
+    : profile.thinking.budget
+  const cap = entry.maxReasoningTokens
+  return Number.isFinite(cap) && cap > 0 ? Math.min(selected, cap) : selected
 }

@@ -15,11 +15,12 @@ import { Config, normalizeConfig } from '../src/config.js'
 
 /** Start a local server for one request and remember the JSON body it received. */
 async function fakeBailian(handler) {
-  const seen = { body: undefined, headers: undefined, url: undefined }
+  const seen = { body: undefined, headers: undefined, url: undefined, calls: 0 }
   const server = http.createServer((request, response) => {
     let raw = ''
     request.on('data', chunk => { raw += chunk })
     request.on('end', () => {
+      seen.calls += 1
       seen.body = raw.length > 0 ? JSON.parse(raw) : undefined
       seen.headers = request.headers
       seen.url = request.url
@@ -36,7 +37,7 @@ async function fakeBailian(handler) {
 }
 
 /** Build an adapter whose credential and profile come from memory. */
-function adapterFor(baseURL, overrides = {}) {
+function adapterFor(baseURL, overrides = {}, options = {}) {
   // Cordis hands a plugin the parsed Config, whose live fields are volatile
   // references; normalizeConfig reads through them.
   const profile = normalizeConfig(Config({
@@ -50,6 +51,7 @@ function adapterFor(baseURL, overrides = {}) {
   return new BailianAdapter({
     config: () => profile,
     service: name => name === 'credentials' ? { resolve: async () => ({ value: 'test-key' }) } : undefined,
+    ...options.logger === undefined ? {} : { logger: options.logger },
   })
 }
 
@@ -192,7 +194,8 @@ test('fixes the wire behavior for every request', async () => {
     const body = fake.seen.body
     assert.equal(body.max_completion_tokens, 4096)
     assert.equal(body.max_tokens, undefined)
-    assert.equal(body.enable_thinking, undefined)
+    assert.equal(body.enable_thinking, false, 'off is stated explicitly')
+    assert.equal(body.thinking_budget, undefined, 'no budget while thinking is off')
     assert.equal(body.parallel_tool_calls, undefined)
     assert.equal(body.temperature, 1.99)
     assert.deepEqual(body.stream_options, { include_usage: true })
@@ -217,4 +220,125 @@ test('reports a missing credential without reaching the endpoint', async () => {
       return true
     },
   )
+})
+
+test('declares the adapter optional image projections', () => {
+  const adapter = adapterFor('http://127.0.0.1:1/v1')
+  assert.equal(adapter.imageRequestPricing('bailian', 'qwen-test'), undefined)
+  const image = { width: 640, height: 480, bytes: 1234 }
+  assert.deepEqual(adapter.imageRequestTarget('bailian', 'qwen-test', image), {
+    width: 640,
+    height: 480,
+    maxImageBytes: 1234,
+    imageTargetBytes: 1234,
+  })
+})
+
+test('clamps the thinking budget to the model reasoning cap', async () => {
+  const fake = await fakeBailian(response => sse(response, [
+    { choices: [{ delta: { content: 'ok' } }] },
+    { choices: [{ delta: {}, finish_reason: 'stop' }] },
+  ]))
+  try {
+    const adapter = adapterFor(fake.baseURL, {
+      thinking: { mode: 'on' },
+      models: [{
+        id: 'qwen-test',
+        name: 'Qwen Test',
+        contextWindow: 32768,
+        maxTokens: 4096,
+        input: ['text'],
+        maxReasoningTokens: 8192,
+      }],
+    })
+    await collect(adapter.stream({
+      provider: 'bailian',
+      model: 'qwen-test',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      reasoningEffort: 'high',
+    }))
+    assert.equal(fake.seen.body.enable_thinking, true)
+    assert.equal(fake.seen.body.thinking_budget, 8192, 'high (16384) is clamped to the disclosed cap')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('follows the model default when thinking off is marked unsupported', async () => {
+  const fake = await fakeBailian(response => sse(response, [
+    { choices: [{ delta: { content: 'ok' } }] },
+    { choices: [{ delta: {}, finish_reason: 'stop' }] },
+  ]))
+  try {
+    const adapter = adapterFor(fake.baseURL, {
+      thinking: { mode: 'off' },
+      models: [{
+        id: 'qwen-test',
+        name: 'Qwen Test',
+        contextWindow: 32768,
+        maxTokens: 4096,
+        thinkingOffUnsupported: true,
+      }],
+    })
+    await collect(adapter.stream({ provider: 'bailian', model: 'qwen-test', messages: [] }))
+    assert.equal('enable_thinking' in fake.seen.body, false)
+    assert.equal('thinking_budget' in fake.seen.body, false)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('retries once without enable_thinking and remembers the refusal', async () => {
+  const bodies = []
+  const warnings = []
+  const fake = await fakeBailian((response, seen) => {
+    bodies.push(JSON.parse(JSON.stringify(seen.body)))
+    if (seen.calls === 1) {
+      response.writeHead(400, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ error: { message: 'enable_thinking is not supported' } }))
+      return
+    }
+    sse(response, [
+      { choices: [{ delta: { content: 'ok' } }] },
+      { choices: [{ delta: {}, finish_reason: 'stop' }] },
+    ])
+  })
+  try {
+    const adapter = adapterFor(fake.baseURL, { thinking: { mode: 'off' } }, {
+      logger: { warn(message) { warnings.push(message) } },
+    })
+    const first = await collect(adapter.stream({ provider: 'bailian', model: 'qwen-test', messages: [] }))
+    assert.deepEqual(first.at(-1), { type: 'finish', reason: { kind: 'stop' } })
+    assert.equal(bodies.length, 2, 'the refused attempt is repeated once')
+    assert.equal(bodies[0].enable_thinking, false)
+    assert.equal('enable_thinking' in bodies[1], false, 'the retry omits the field')
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0], /qwen-test/)
+
+    await collect(adapter.stream({ provider: 'bailian', model: 'qwen-test', messages: [] }))
+    assert.equal(bodies.length, 3, 'the remembered refusal costs no second attempt')
+    assert.equal('enable_thinking' in bodies[2], false)
+    assert.equal(warnings.length, 1, 'the warning is logged once')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('caps max_completion_tokens at the model entry', async () => {
+  const fake = await fakeBailian(response => sse(response, [
+    { choices: [{ delta: { content: 'ok' } }] },
+    { choices: [{ delta: {}, finish_reason: 'stop' }] },
+  ]))
+  try {
+    const adapter = adapterFor(fake.baseURL)
+    await collect(adapter.stream({
+      provider: 'bailian',
+      model: 'qwen-test',
+      messages: [],
+      maxTokens: 999999,
+    }))
+    assert.equal(fake.seen.body.max_completion_tokens, 4096)
+  } finally {
+    await fake.close()
+  }
 })

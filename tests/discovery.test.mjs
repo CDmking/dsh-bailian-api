@@ -30,6 +30,7 @@ function chatModel(index) {
     model_info: {
       context_window: 1000 + index,
       max_output_tokens: 100 + index,
+      max_reasoning_tokens: 5000 + index,
     },
   }
 }
@@ -80,6 +81,7 @@ test('reads and paginates the native catalog, keeping only chat models', async (
   assert.equal(result[0].name, 'Qwen Chat 0')
   assert.equal(result[0].contextWindow, 1000)
   assert.equal(result[0].maxTokens, 100)
+  assert.equal(result[0].maxReasoningTokens, 5000)
   assert.deepEqual(result[0].inputModalities, ['text'])
   assert.deepEqual(result[1].inputModalities, ['text', 'image'])
 })

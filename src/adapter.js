@@ -29,11 +29,33 @@ export class BailianAdapter {
    */
   constructor(dependencies) {
     this.dependencies = dependencies
+    /**
+     * Models this process has already seen refuse `enable_thinking: false`.
+     * In-memory only: the durable mark lives in the model entry's
+     * `thinkingOffUnsupported`, which the card (or an opt-in auto-memory) writes.
+     */
+    this.thinkingRejected = new Set()
   }
 
   /** Chat-completions is a chat route: no streaming tool-update capability is declared. */
   providerInfo(provider) {
     return { id: provider, name: this.dependencies.config().displayName }
+  }
+
+  /**
+   * No provider-owned image pricing: the harness' neutral heuristic applies.
+   * Declared so consumers such as `token-meter` never call a missing method.
+   */
+  imageRequestPricing(_provider, _model) {
+    return undefined
+  }
+
+  /**
+   * Identity projection: DashScope takes the normalized image bytes unchanged,
+   * so the requested target is the image itself.
+   */
+  imageRequestTarget(_provider, _model, image) {
+    return { width: image.width, height: image.height, maxImageBytes: image.bytes, imageTargetBytes: image.bytes }
   }
 
   /** Retry policy: the harness defaults (rate limits and 5xx are already retryable). */
@@ -113,7 +135,9 @@ export class BailianAdapter {
       )
     }
     const attachments = this.dependencies.service('attachments')
-    const body = await buildRequestBody(options, { profile, model: entry, attachments, signal })
+    const modelKey = `${options.provider ?? profile.provider}:${options.model}`
+    const thinkingUnsupported = entry.thinkingOffUnsupported === true || this.thinkingRejected.has(modelKey)
+    const body = await buildRequestBody(options, { profile, model: entry, attachments, signal, thinkingUnsupported })
     const headers = {
       ...attributionHeaders(),
       'content-type': 'application/json',
@@ -122,25 +146,44 @@ export class BailianAdapter {
     }
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     const live = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
-    let response
-    try {
-      response = await fetch(`${profile.baseURL}/chat/completions`, {
-        method: 'POST',
-        body: JSON.stringify(body),
-        headers,
-        signal: live,
-        redirect: 'error',
-      })
-    } catch (error) {
-      if (signal?.aborted === true) throw failure('ABORTED', 'Aliyun Bailian request aborted')
-      if (timeout.aborted === true) {
-        throw failure('TIMEOUT', `Aliyun Bailian request timed out after ${REQUEST_TIMEOUT_MS} ms`)
+    const send = async () => {
+      try {
+        return await fetch(`${profile.baseURL}/chat/completions`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+          headers,
+          signal: live,
+          redirect: 'error',
+        })
+      } catch (error) {
+        if (signal?.aborted === true) throw failure('ABORTED', 'Aliyun Bailian request aborted')
+        if (timeout.aborted === true) {
+          throw failure('TIMEOUT', `Aliyun Bailian request timed out after ${REQUEST_TIMEOUT_MS} ms`)
+        }
+        throw failure('TRANSPORT', `Aliyun Bailian request failed: ${error instanceof Error ? error.message : String(error)}`)
       }
-      throw failure('TRANSPORT', `Aliyun Bailian request failed: ${error instanceof Error ? error.message : String(error)}`)
     }
+    let response = await send()
     if (!response.ok) {
       const text = await response.text().catch(() => '')
-      throw httpFailure(response.status, text, response.headers)
+      const classified = httpFailure(response.status, text, response.headers)
+      // A model that rejects `enable_thinking: false` (400/422 naming it) is
+      // retried once without the field; the refusal is remembered in-process so
+      // later requests for this model follow its default directly.
+      const refusingThinking = body.enable_thinking === false
+        && (response.status === 400 || response.status === 422)
+        && /enable_thinking|thinking/i.test(text)
+      if (refusingThinking === false) throw classified
+      delete body.enable_thinking
+      this.thinkingRejected.add(modelKey)
+      this.dependencies.logger?.warn?.(
+        `dsh-bailian-api: model "${options.model}" rejects enable_thinking:false; following its default thinking mode from now on.`,
+      )
+      response = await send()
+      if (!response.ok) {
+        const retryText = await response.text().catch(() => '')
+        throw httpFailure(response.status, retryText, response.headers)
+      }
     }
     if (response.body === null) throw failure('EMPTY_RESPONSE', 'Aliyun Bailian returned no response body')
     yield* translate(parseSse(response.body, signal))
